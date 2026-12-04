@@ -799,8 +799,8 @@ function printOfferta(o) {
 }
 
 /* -- stato UI -- */
-const state = { view: 'dashboard', year: String(new Date().getFullYear()), q: '', chip: {}, rend: null };
-const TITLES = { dashboard: 'Panoramica', carta: 'Carta di credito', rendiconto: 'Rendiconto per il commercialista', iva: 'Liquidazione IVA', banca: 'Conto corrente', impostazioni: 'Impostazioni e backup' };
+const state = { view: 'controllo', year: String(new Date().getFullYear()), q: '', chip: {}, rend: null };
+const TITLES = { controllo: 'Panoramica', dashboard: 'Panoramica (numeri)', carta: 'Carta di credito', rendiconto: 'Rendiconto per il commercialista', iva: 'Liquidazione IVA', banca: 'Conto corrente', impostazioni: 'Impostazioni e backup' };
 
 function go(v) { state.view = v; state.q = ''; $('#q').value = ''; location.hash = v; $('#side').classList.remove('open'); render(); }
 
@@ -812,10 +812,11 @@ function render() {
   const newFor = E ? v : v === 'carta' ? 'spese' : v === 'banca' ? 'movbanca' : null;
   nb.hidden = !newFor; if (newFor) { nb.innerHTML = ic('plus') + ENT[newFor].nuovo; nb.onclick = () => openForm(newFor, null, v === 'carta' ? { pagamento: PAG_CARTA } : {}); }
   $('#srch').hidden = !E; $('#q').placeholder = E ? 'Cerca in ' + E.title.toLowerCase() + '…' : '';
-  $('#year').hidden = v === 'impostazioni' || v === 'rendiconto' || (E && E.noYear);
+  $('#year').hidden = v === 'impostazioni' || v === 'rendiconto' || v === 'controllo' || (E && E.noYear);
   renderYears(); renderStorage(); renderBanner(); renderCounts();
   const el = $('#view');
   if (E) el.innerHTML = listView(v);
+  else if (v === 'controllo') el.innerHTML = ccView();
   else if (v === 'dashboard') el.innerHTML = dashView();
   else if (v === 'carta') el.innerHTML = cartaView();
   else if (v === 'rendiconto') el.innerHTML = rendView();
@@ -846,6 +847,7 @@ function agoIt(iso) {
   return m < 1 ? 'adesso' : m < 60 ? m + ' min fa' : m < 1440 ? Math.round(m / 60) + ' h fa' : new Date(iso).toLocaleDateString('it-IT');
 }
 function renderCounts() {
+  { const el = $('[data-count="controllo"]'); if (el) { const t = today(), n = ccItems().filter(i => i.date < t).length; el.textContent = n || ''; el.classList.toggle('r', n > 0); } }
   const set = (k, n, red) => { const el = $(`[data-count="${k}"]`); if (el) { el.textContent = n || ''; el.classList.toggle('r', !!red); } };
   const scad = db.fatture.filter(x => !x.incassata && x.scadenza && x.scadenza < today()).length;
   set('offerte', db.offerte.filter(o => o.stato === 'Inviata').length);
@@ -1437,6 +1439,147 @@ function bancaView() {
     ${prev.map(m => `<tr class="click" ${src(m)}><td>${fd(m.data)}${m.data < t ? ' ' + badge('in ritardo', 'b-err') : ''}</td><td>${esc(m.desc)}</td><td class="num" style="color:var(--ok)">${m.imp > 0 ? eur(m.imp) : ''}</td><td class="num" style="color:var(--err)">${m.imp < 0 ? eur(-m.imp) : ''}</td></tr>`).join('')}
     </tbody><tfoot><tr><td colspan="2">Saldo previsto dopo questi movimenti</td><td colspan="2" class="num">${eur(saldoPrev)}</td></tr></tfoot></table></div></div>` : ''}
   <p class="muted" style="font-size:12.5px;max-width:900px">Movimenti automatici: incassi delle fatture emesse (data incasso), pagamenti dei fornitori con bonifico o RID, spese pagate con bonifico, rimborsi ai soci, dividendi incassati, F24 IVA segnati come versati. La carta di credito entra come <b>un addebito al mese</b> (il 15 del mese successivo): usa l'importo inserito in "Carta di credito → Addebito da estratto conto", altrimenti la somma dei movimenti come stima. Le spese pagate in contanti non passano dal conto.</p>`;
+}
+
+/* -- centro di controllo: tutto ciò che c'è da fare, per data e per sezione -- */
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const CC_KIND = {
+  in: ['var(--ok)', 'var(--okbg)'], out: ['var(--err)', 'var(--errbg)'], tax: ['#7c3aed', '#f1ebff'],
+  sub: ['#0891b2', '#e0f7fb'], info: ['var(--blue)', 'var(--infobg)'], warn: ['var(--warn)', 'var(--warnbg)'],
+};
+const GIORNI = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
+const MESI3 = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+function ccItems() {
+  const t = today(), lim = addDays(t, 90), it = [];
+  const push = o => { if (o.date && o.date <= lim) it.push(o); };
+  for (const f of db.fatture) if (!f.incassata) push({ date: f.scadenza || f.data, kind: 'in', icon: 'inv', title: `Incasso fattura ${f.numero}`, sub: nameOf('clienti', f.clienteId), amt: tot(f), edit: 'fatture:' + f.id, sec: 'Ciclo attivo' });
+  for (const p of db.passive) if (!p.pagata) push({ date: p.scadenza || p.data, kind: 'out', icon: 'truck', title: `${isPro(p) ? 'Pagare pro forma' : 'Pagare fattura'} ${p.numero || ''}`.trim(), sub: nameOf('fornitori', p.fornitoreId) + (p.pagamento === 'Bonifico' ? ' · bonifico' : ''), amt: -tot(p), edit: 'passive:' + p.id, sec: 'Fornitori' });
+  const ivaSeen = new Set();
+  for (const p of ivaDue()) { ivaSeen.add(p.key); push({ date: p.scad, kind: 'tax', icon: 'percent', title: `F24 IVA · ${p.label}`, sub: 'versamento con F24', amt: -p.daVersare, go: 'iva', sec: 'IVA' }); }
+  for (const p of ivaYear(new Date().getFullYear()).rows) if (!ivaSeen.has(p.key) && p.from <= t && p.daVersare && !p.vers) push({ date: p.scad, kind: 'tax', icon: 'percent', title: `F24 IVA · ${p.label}`, sub: p.to >= t ? 'stima: periodo ancora in corso' : 'versamento con F24', amt: -p.daVersare, go: 'iva', sec: 'IVA', est: p.to >= t });
+  for (const r of db.ricorrenti) if (r.attivo) for (const d of ricOccurrences(r, addDays(t, 60))) if (d > t) push({ date: d, kind: 'sub', icon: 'refresh', title: `Addebito ${r.descrizione}`, sub: `${r.frequenza.toLowerCase()} · ${pagShort(r.pagamento)}`, amt: -ricImporto(r), edit: 'ricorrenti:' + r.id, sec: 'Abbonamenti' });
+  for (const d of db.dividendi) if (!d.incassato && d.data) push({ date: d.data, kind: 'in', icon: 'pie', title: `Dividendo ${(db.partecipazioni.find(x => x.id === d.partecipazioneId) || {}).societa || ''}`, sub: d.dataDelibera ? 'deliberato, da incassare' : 'previsto, delibera da fare', amt: num(d.importo), edit: 'dividendi:' + d.id, sec: 'Dividendi', est: !d.dataDelibera });
+  for (const o of db.offerte) if (o.stato === 'Inviata' && o.validita) push({ date: o.validita, kind: 'info', icon: 'file', title: `Scade offerta ${o.numero}`, sub: `${nameOf('clienti', o.clienteId)} · sollecita una risposta`, amt: null, edit: 'offerte:' + o.id, sec: 'Ciclo attivo' });
+  for (const o of db.ordini) if (!o.annullato && o.consegna && ordRes(o) > 0.005) push({ date: o.consegna, kind: 'info', icon: 'cart', title: `Consegna ordine ${o.numeroOdA || o.numero}`, sub: `${nameOf('clienti', o.clienteId)} · da fatturare ${eur(ordRes(o))}`, amt: null, edit: 'ordini:' + o.id, sec: 'Ciclo attivo' });
+  const m0 = t.slice(0, 8) + '01', unsent = [...db.passive.filter(x => !isPro(x)), ...db.spese].filter(x => !x.rendicontoId && x.data < m0);
+  if (unsent.length) { const due = t.slice(0, 8) + '15'; push({ date: due < t ? t : due, kind: 'warn', icon: 'send', title: 'Invia il rendiconto al commercialista', sub: `${unsent.length} ${unsent.length === 1 ? 'documento' : 'documenti'} dei mesi passati non ancora inviati`, amt: null, go: 'rendiconto', sec: 'Commercialista' }); }
+  return it.sort((a, b) => a.date.localeCompare(b.date));
+}
+function ccTodos() {
+  const t = today(), out = [], m0 = t.slice(0, 7);
+  if (!Store.connected && !DEMO) out.push({ lvl: 'err', icon: 'folder', text: 'Archivio non collegato: i dati non vengono salvati su OneDrive', act: 'connect', btn: 'Apri archivio' });
+  const noDoc = [...db.passive.filter(x => !isPro(x)), ...db.spese].filter(x => !x.allegato);
+  if (noDoc.length) out.push({ lvl: 'warn', icon: 'file', text: `${noDoc.length} ${noDoc.length === 1 ? 'documento' : 'documenti'} senza allegato (scontrino o fattura)`, go: 'spese', chip: 4 });
+  const rimb = db.spese.filter(x => x.pagamento === PAG_SOCIO && !x.rimborsato);
+  if (rimb.length) out.push({ lvl: 'warn', icon: 'user', text: `Rimborsare i soci: ${rimb.length} spese, ${eur(sum(rimb, x => num(x.totale)))}`, go: 'spese', chip: 2 });
+  const pfAtt = db.passive.filter(x => isPro(x) && x.pagata);
+  if (pfAtt.length) out.push({ lvl: 'info', icon: 'inv', text: `${pfAtt.length} pro forma pagati: aspetta la fattura e registrala`, go: 'passive', chip: 4 });
+  const ym = {}; for (const m of cardMoves()) { const k = (m.data || '').slice(0, 7); if (k && k < m0) (ym[k] ||= []).push(m); }
+  const nq = Object.keys(ym).filter(k => ym[k].some(m => !m.r.verificato) || db.estratti[k] === undefined || db.estratti[k] === '');
+  if (nq.length) out.push({ lvl: 'info', icon: 'card', text: `Quadrare la carta con l'estratto conto: ${nq.map(ymLabel).join(', ')}`, go: 'carta' });
+  const ricNo = db.spese.filter(x => x.ricorrenteId && !x.allegato).length;
+  if (ricNo) out.push({ lvl: 'info', icon: 'refresh', text: `${ricNo} ${ricNo === 1 ? 'addebito' : 'addebiti'} di abbonamenti senza ricevuta`, go: 'spese', chip: 4 });
+  const lb = db.settings.lastBackup, days = lb ? (Date.now() - new Date(lb)) / 864e5 : 999;
+  if (hasData(db) && days > 30) out.push({ lvl: 'info', icon: 'save', text: `Backup completo da scaricare (ultimo: ${lb ? fd(lb) : 'mai'})`, act: 'backup', btn: 'Scarica' });
+  return out;
+}
+function ccSections(items) {
+  const t = today(), w = addDays(t, 7);
+  const lvl = (late, soon) => late ? ['err', 'Da fare subito'] : soon ? ['warn', 'In scadenza'] : ['ok', 'In ordine'];
+  const by = sec => items.filter(i => i.sec === sec), late = a => a.some(i => i.date < t), soon = a => a.some(i => i.date <= w);
+  const att = by('Ciclo attivo'), pas = by('Fornitori'), iv = by('IVA'), sub = by('Abbonamenti'), dv = by('Dividendi');
+  const daInc = db.fatture.filter(f => !f.incassata), ordA = db.ordini.filter(o => !o.annullato && ordRes(o) > 0.005), offA = db.offerte.filter(o => o.stato === 'Inviata');
+  const daPag = db.passive.filter(p => !p.pagata), unsent = [...db.passive.filter(x => !isPro(x)), ...db.spese].filter(x => !x.rendicontoId);
+  const saldo = saldoAl(bankMoves(), t), act = db.ricorrenti.filter(r => r.attivo);
+  const next = iv[0];
+  return [
+    { go: 'fatture', icon: 'inv', name: 'Ciclo attivo', st: lvl(late(att), soon(att)), big: eur(sum(daInc, tot)), lbl: 'da incassare', lines: [`${daInc.length} ${daInc.length === 1 ? 'fattura aperta' : 'fatture aperte'}`, `${ordA.length} ${ordA.length === 1 ? 'ordine' : 'ordini'} da fatturare (${eur(sum(ordA, ordRes))})`, `${offA.length} ${offA.length === 1 ? 'offerta' : 'offerte'} in attesa`] },
+    { go: 'passive', icon: 'truck', name: 'Fornitori', st: lvl(late(pas), soon(pas)), big: eur(sum(daPag, tot)), lbl: 'da pagare', lines: [`${daPag.length} ${daPag.length === 1 ? 'documento' : 'documenti'} da pagare`, `${db.passive.filter(isPro).length} pro forma`] },
+    { go: 'banca', icon: 'bank', name: 'Conto corrente', st: saldo < 0 ? ['err', 'Saldo negativo'] : ['ok', 'In ordine'], big: eur(saldo), lbl: 'saldo a oggi', lines: [db.saldoBanca && db.saldoBanca.importo !== '' && db.saldoBanca.importo != null ? 'Quadratura con estratto impostata' : 'Quadratura con l\'estratto non ancora fatta'] },
+    { go: 'iva', icon: 'percent', name: 'IVA', st: lvl(late(iv), iv.some(i => i.date <= addDays(t, 20) && !i.est)), big: next ? eur(-next.amt) : eur(0), lbl: next ? `F24 entro il ${fd(next.date)}` : 'nessun versamento', lines: [`Regime ${(db.settings.ivaRegime || 'Trimestrale').toLowerCase()}`] },
+    { go: 'rendiconto', icon: 'send', name: 'Commercialista', st: unsent.length ? ['warn', 'Da inviare'] : ['ok', 'Tutto inviato'], big: String(unsent.length), lbl: unsent.length === 1 ? 'documento da inviare' : 'documenti da inviare', lines: [db.rendiconti.length ? `Ultimo invio: ${fd(db.rendiconti[db.rendiconti.length - 1].data)}` : 'Nessun rendiconto inviato'] },
+    { go: 'ricorrenti', icon: 'refresh', name: 'Abbonamenti', st: ['ok', `${act.length} attivi`], big: eur(r2(sum(act, ricAnnuo) / 12)), lbl: 'al mese', lines: [sub[0] ? `Prossimo: ${sub[0].title.replace('Addebito ', '')} il ${fd(sub[0].date)}` : 'Nessun addebito vicino'] },
+    { go: 'dividendi', icon: 'pie', name: 'Dividendi', st: dv.some(i => !i.est) ? ['warn', 'Da incassare'] : ['ok', 'In ordine'], big: eur(sum(db.dividendi.filter(d => !d.incassato), d => num(d.importo))), lbl: 'attesi', lines: [db.partecipazioni.map(p => `${p.societa} ${pctIt(num(p.quota))}`).join(' · ') || 'Nessuna partecipazione'] },
+    { go: 'carta', icon: 'card', name: 'Carta di credito', st: ['ok', 'In ordine'], big: eur(sum(cardMoves().filter(m => (m.data || '').startsWith(t.slice(0, 7))), m => m.imp)), lbl: 'spesa questo mese', lines: [`${db.spese.filter(s => s.pagamento === PAG_CARTA && !s.allegato).length} spese con carta senza ricevuta`] },
+  ];
+}
+function ccView() {
+  const t = today(), w = addDays(t, 7), m = addDays(t, 30), items = ccItems(), todos = ccTodos();
+  const g = { late: items.filter(i => i.date < t), week: items.filter(i => i.date >= t && i.date <= w), month: items.filter(i => i.date > w && i.date <= m), later: items.filter(i => i.date > m) };
+  const urgent = g.late.length + todos.filter(x => x.lvl === 'err').length;
+  const d = new Date(), hh = d.getHours();
+  const hello = hh < 13 ? 'Buongiorno' : hh < 18 ? 'Buon pomeriggio' : 'Buonasera';
+  const head = urgent ? `<b>${urgent} ${urgent === 1 ? 'cosa richiede' : 'cose richiedono'} attenzione subito</b>${g.week.length ? `, poi ${g.week.length} in scadenza questa settimana` : ''}.`
+    : g.week.length ? `Niente di scaduto. <b>${g.week.length} ${g.week.length === 1 ? 'scadenza' : 'scadenze'} questa settimana</b>.` : 'Niente di scaduto e nessuna scadenza questa settimana. 👌';
+  const pill = (n, l, cls, id) => `<a class="ccp ${cls} ${n ? '' : 'zero'}" href="#cc-${id}"><b>${n}</b><span>${l}</span></a>`;
+  // striscia 30 giorni
+  const days = Array.from({ length: 31 }, (_, i) => addDays(t, i));
+  const strip = days.map(dd => {
+    const ev = items.filter(i => i.date === dd), dt = new Date(dd + 'T12:00:00');
+    const tip = ev.map(i => `${i.title}${i.amt != null ? ' ' + eur(Math.abs(i.amt)) : ''}`).join('\n');
+    return `<div class="ccd ${dd === t ? 'today' : ''} ${[0, 6].includes(dt.getDay()) ? 'we' : ''}" title="${esc(fd(dd) + (tip ? '\n' + tip : ''))}"><span>${GIORNI[dt.getDay()]}</span><b>${dt.getDate()}</b><i>${ev.slice(0, 4).map(i => `<em style="background:${CC_KIND[i.kind][0]}"></em>`).join('')}</i></div>`;
+  }).join('');
+  const lateBefore = g.late.length ? `<div class="ccd late" title="${g.late.length} scaduti"><span>scad.</span><b>${g.late.length}</b><i><em style="background:var(--err)"></em></i></div>` : '';
+  const row = i => {
+    const dt = new Date(i.date + 'T12:00:00'), late = i.date < t, k = CC_KIND[i.kind];
+    const rel = i.date === t ? 'oggi' : i.date === addDays(t, 1) ? 'domani' : late ? `${Math.round((new Date(t) - new Date(i.date)) / 864e5)} gg fa` : `tra ${Math.round((new Date(i.date) - new Date(t)) / 864e5)} gg`;
+    const tgt = i.edit ? `data-edit="${i.edit}"` : `data-go="${i.go}"`;
+    return `<div class="cci ${late ? 'late' : ''}" ${tgt}><div class="ccdate"><b>${dt.getDate()}</b><span>${MESI3[dt.getMonth()]}</span></div>
+      <i class="ccic" style="background:${k[1]};color:${k[0]}">${ic(i.icon)}</i>
+      <div class="cct"><b>${esc(i.title)}${i.est ? ' <span class="badge b-mute">stima</span>' : ''}</b><small>${esc(i.sub || '')} · <span class="${late ? 'lt' : ''}">${rel}</span></small></div>
+      <div class="cca" style="color:${i.amt == null ? 'var(--muted)' : i.amt < 0 ? 'var(--err)' : 'var(--ok)'}">${i.amt == null ? '' : (i.amt < 0 ? '− ' : '+ ') + eur(Math.abs(i.amt))}</div>
+      <span class="ccgo">${ic('arrow')}</span></div>`;
+  };
+  const group = (id, title, list, cls, empty) => `<div class="ccg ${cls}" id="cc-${id}"><div class="ccgh"><b>${title}</b><span>${list.length}</span></div>${list.length ? list.map(row).join('') : `<div class="ccempty">${empty}</div>`}</div>`;
+  // cassa 30 gg
+  const all = bankMoves(), saldo = saldoAl(all, t), prev = bankForecast().filter(x => x.data <= m);
+  const ent = sum(prev.filter(x => x.imp > 0), x => x.imp), usc = sum(prev.filter(x => x.imp < 0), x => -x.imp), fin = r2(saldo + ent - usc);
+  const mx = Math.max(saldo, fin, ent, usc, 1), bar = (v, c) => `<i style="width:${Math.max(2, Math.round(Math.abs(v) / mx * 100))}%;background:${c}"></i>`;
+  const secs = ccSections(items);
+  return `<div class="cch">
+    <div class="cchl"><small>${hello} · ${GIORNI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()].toLowerCase()} ${d.getFullYear()}</small><h2>${head}</h2></div>
+    <div class="ccps">${pill(g.late.length, 'scaduti', 'r', 'late')}${pill(g.week.length, 'questa settimana', 'y', 'week')}${pill(g.month.length, 'prossimi 30 giorni', 'b', 'month')}${pill(todos.length, 'da sistemare', 'g', 'todo')}</div>
+  </div>
+  <div class="card ccstrip"><div class="mh"><h3><span class="hi">${ic('cal')}</span>Prossimi 30 giorni</h3><span class="cclegend"><em style="background:var(--ok)"></em>incassi <em style="background:var(--err)"></em>pagamenti <em style="background:#7c3aed"></em>tasse <em style="background:#0891b2"></em>abbonamenti <em style="background:var(--blue)"></em>scadenze</span></div>
+    <div class="ccdays">${lateBefore}${strip}</div></div>
+  <div class="ccgrid">
+    <div class="card ccagenda"><h3><span class="hi">${ic('list')}</span>Agenda</h3>
+      ${group('late', 'Scaduto', g.late, 'r', 'Niente di scaduto 👍')}
+      ${group('week', 'Questa settimana', g.week, 'y', 'Nessuna scadenza nei prossimi 7 giorni')}
+      ${group('month', 'Prossimi 30 giorni', g.month, 'b', 'Nessuna scadenza')}
+      ${g.later.length ? group('later', 'Più avanti (fino a 90 giorni)', g.later, 'm', '') : ''}
+    </div>
+    <div class="ccside">
+      <div class="card cccash"><h3><span class="hi">${ic('bank')}</span>Cassa nei prossimi 30 giorni</h3>
+        <div class="ccrow"><span>Saldo conto oggi</span><b>${eur(saldo)}</b></div><div class="ccbar">${bar(saldo, 'var(--blue)')}</div>
+        <div class="ccrow"><span>Entrate previste</span><b style="color:var(--ok)">+ ${eur(ent)}</b></div><div class="ccbar">${bar(ent, 'var(--ok)')}</div>
+        <div class="ccrow"><span>Uscite previste</span><b style="color:var(--err)">− ${eur(usc)}</b></div><div class="ccbar">${bar(usc, 'var(--err)')}</div>
+        <div class="ccrow tot"><span>Saldo previsto al ${fd(m)}</span><b style="color:${fin < 0 ? 'var(--err)' : 'var(--navy)'}">${eur(fin)}</b></div>
+        ${fin < 0 ? `<div class="ccwarn">${ic('alert')}Con i pagamenti previsti il conto andrebbe in rosso: valuta un versamento dei soci.</div>` : ''}
+        <a class="cclink" data-go="banca">Apri conto corrente ${ic('arrow')}</a></div>
+      <div class="card" id="cc-todo"><h3><span class="hi">${ic('check')}</span>Da sistemare</h3>
+        ${todos.length ? `<ul class="cctodo">${todos.map(x => `<li class="${x.lvl}"><i>${ic(x.icon)}</i><span>${esc(x.text)}</span>${x.act ? `<button class="btn sm ${x.lvl === 'err' ? 'primary' : ''}" data-act="${x.act}">${esc(x.btn)}</button>` : `<a class="btn sm" data-go="${x.go}" ${x.chip != null ? `data-chipset="${x.chip}"` : ''}>Vai</a>`}</li>`).join('')}</ul>` : '<div class="ccempty">Tutto in ordine 👍</div>'}
+      </div>
+    </div>
+  </div>
+  <h3 class="ccsech">Le sezioni</h3>
+  <div class="ccsecs">${secs.map(s => `<a class="ccsec ${s.st[0]}" data-go="${s.go}"><div class="ccsh"><i>${ic(s.icon)}</i><b>${s.name}</b><span class="ccst"><em></em>${esc(s.st[1])}</span></div>
+    <div class="ccbig">${s.big}<small>${esc(s.lbl)}</small></div><ul>${s.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></a>`).join('')}</div>
+  ${ccYear()}`;
+}
+function ccYear() {
+  const y = new Date().getFullYear(), inY = r => yearOf(r.data) === y;
+  const F = db.fatture.filter(inY), P = db.passive.filter(r => inY(r) && !isPro(r)), S2 = db.spese.filter(inY);
+  const fatt = sum(F, x => num(x.imponibile)), inc = sum(F.filter(x => x.incassata), tot);
+  const costi = r2(sum(P, x => num(x.imponibile)) + sum(S2, speseImp) + sum(db.movbanca.filter(inY), mbCost));
+  const dv = db.dividendi.filter(d => divYear(d, 'cassa') === y);
+  return `<h3 class="ccsech">Andamento ${y}</h3><div class="kpis">
+    ${kpiBox('Fatturato', eur(fatt), F.length + ' fatture · imponibile', '', 'chart', 1)}
+    ${kpiBox('Incassato', eur(inc), 'IVA inclusa', '#0f8a4b', 'check')}
+    ${kpiBox('Costi', eur(costi), 'fornitori, spese e banca, al netto IVA', '#c0262d', 'truck')}
+    ${kpiBox('Risultato indicativo', eur(r2(fatt - costi)), 'ricavi − costi, esclusi i dividendi', '#0b1a4a', 'star')}
+    ${dv.length || db.partecipazioni.length ? kpiBox('Dividendi', eur(sum(dv, d => num(d.importo))), 'incassati o previsti nell\'anno · IRES 1,2%', '#7c3aed', 'pie') : ''}
+  </div>`;
 }
 
 /* impostazioni */
