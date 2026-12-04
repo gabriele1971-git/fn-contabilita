@@ -1,0 +1,14 @@
+FN Prime Contabilità - ARCHIVIO DATI (personale, non condividere)
+
+Questa cartella è l'unico archivio dei dati contabili di FN Prime S.r.l.
+  FNPrime-dati.json   archivio principale, letto e scritto da FN Contabilità
+  allegati/           PDF, foto di scontrini, fatture, ordini
+  backup/             copia automatica giornaliera (ultime 90)
+  rendiconti/         cartelle preparate per il commercialista
+
+Regole:
+- Non rinominare né modificare a mano FNPrime-dati.json.
+- Non condividere la cartella: deve restare "Solo tu".
+- Cronologia versioni e cestino di OneDrive sono un backup in più:
+  clic destro su un file > Cronologia versioni.
+- Su ogni Mac: clic destro sulla cartella > "Mantieni sempre su questo dispositivo".
